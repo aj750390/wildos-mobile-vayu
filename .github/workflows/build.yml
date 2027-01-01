@@ -46,7 +46,7 @@ jobs:
       - name: Prepare release assets under GitHub 2 GiB limit
         run: |
           mkdir -p release_out
-          cp out/SHA256SUMS out/vayu-wildos-tianma-boot.img out/vayu-wildos-huaxing-boot.img release_out/
+          cp out/SHA256SUMS out/vayu-wildos-tianma-boot.img out/vayu-wildos-tianma-slice1-boot.img out/vayu-wildos-tianma-simplefb-boot.img out/vayu-wildos-huaxing-boot.img release_out/
           if [ "$(stat -c %s out/vayu-wildos-rootfs.img)" -ge 2000000000 ]; then
             zstd -T0 -3 -f out/vayu-wildos-rootfs.img -o release_out/vayu-wildos-rootfs.img.zst
             (cd release_out && sha256sum vayu-wildos-rootfs.img.zst > SHA256SUMS.zst && grep -v 'vayu-wildos-rootfs.img' SHA256SUMS > SHA256SUMS.new && cat SHA256SUMS.new SHA256SUMS.zst > SHA256SUMS && rm -f SHA256SUMS.new SHA256SUMS.zst)
