@@ -157,6 +157,79 @@ def main() -> None:
         "dsi_host log raw REG_DSI_FIFO_STATUS once",
     )
 
+    # 2e. Defer msm_dsi_host_enable() (DSI_CTRL_VID_MODE_EN) from pre_enable to enable
+    # so panel DCS init + PPS run in LP mode before video mode starts (fixes -110 timeout on 0xff 0x24)
+    dsi_mgr = src / "drivers/gpu/drm/msm/dsi/dsi_manager.c"
+    replace_exact(
+        dsi_mgr,
+        "\tnotifier_data = MI_DRM_BLANK_UNBLANK;\n"
+        "\tmi_drm_notifier_call_chain(MI_DRM_EVENT_BLANK, &notifier_data);\n\n"
+        "\tret = msm_dsi_host_enable(host);\n"
+        "\tif (ret) {\n"
+        "\t\tpr_err(\"%s: enable host %d failed, %d\\n\", __func__, id, ret);\n"
+        "\t\tgoto host_en_fail;\n"
+        "\t}\n\n"
+        "\tif (is_bonded_dsi && msm_dsi1) {\n"
+        "\t\tret = msm_dsi_host_enable(msm_dsi1->host);\n"
+        "\t\tif (ret) {\n"
+        "\t\t\tpr_err(\"%s: enable host1 failed, %d\\n\", __func__, ret);\n"
+        "\t\t\tgoto host1_en_fail;\n"
+        "\t\t}\n"
+        "\t}\n\n"
+        "\treturn;\n\n"
+        "host1_en_fail:\n"
+        "\tmsm_dsi_host_disable(host);\n"
+        "host_en_fail:\n"
+        "\tdsi_mgr_bridge_power_off(bridge);\n"
+        "}",
+        "\tnotifier_data = MI_DRM_BLANK_UNBLANK;\n"
+        "\tmi_drm_notifier_call_chain(MI_DRM_EVENT_BLANK, &notifier_data);\n"
+        "\tpr_info(\"dsi_mgr: pre_enable power_on done (id=%d)\\n\", id);\n"
+        "}\n\n"
+        "static void dsi_mgr_bridge_enable(struct drm_bridge *bridge)\n"
+        "{\n"
+        "\tint id = dsi_mgr_bridge_get_id(bridge);\n"
+        "\tstruct msm_dsi *msm_dsi = dsi_mgr_get_dsi(id);\n"
+        "\tstruct msm_dsi *msm_dsi1 = dsi_mgr_get_dsi(DSI_1);\n"
+        "\tstruct mipi_dsi_host *host = msm_dsi->host;\n"
+        "\tbool is_bonded_dsi = IS_BONDED_DSI();\n"
+        "\tint ret;\n\n"
+        "\tif (is_bonded_dsi && !IS_MASTER_DSI_LINK(id))\n"
+        "\t\treturn;\n\n"
+        "\tpr_info(\"dsi_mgr: enable host video/cmd mode (id=%d)\\n\", id);\n"
+        "\tret = msm_dsi_host_enable(host);\n"
+        "\tif (ret) {\n"
+        "\t\tpr_err(\"%s: enable host %d failed, %d\\n\", __func__, id, ret);\n"
+        "\t\treturn;\n"
+        "\t}\n\n"
+        "\tif (is_bonded_dsi && msm_dsi1) {\n"
+        "\t\tret = msm_dsi_host_enable(msm_dsi1->host);\n"
+        "\t\tif (ret)\n"
+        "\t\t\tpr_err(\"%s: enable host1 failed, %d\\n\", __func__, ret);\n"
+        "\t}\n"
+        "}",
+        "dsi_mgr defer msm_dsi_host_enable to bridge->enable",
+    )
+    replace_exact(
+        dsi_mgr,
+        "\t.pre_enable = dsi_mgr_bridge_pre_enable,\n"
+        "\t.post_disable = dsi_mgr_bridge_post_disable,",
+        "\t.pre_enable = dsi_mgr_bridge_pre_enable,\n"
+        "\t.enable = dsi_mgr_bridge_enable,\n"
+        "\t.post_disable = dsi_mgr_bridge_post_disable,",
+        "dsi_mgr wire .enable callback",
+    )
+
+    # 2f. Log panel-tianma-nt36672 prepare completion
+    tianma_panel = src / "drivers/gpu/drm/panel/panel-tianma-nt36672.c"
+    replace_exact(
+        tianma_panel,
+        "\tmsleep(28); /* TODO: Is this panel-dependent? */\n\n\treturn 0;",
+        "\tmsleep(28); /* TODO: Is this panel-dependent? */\n"
+        "\tdev_info(dev, \"panel-nt36672-tianma prepare done (DCS + PPS + DSC OK)\\n\");\n\n\treturn 0;",
+        "panel-tianma-nt36672 log prepare OK",
+    )
+
     # 3. Ensure simplefb/DRM panels/touch/overlayfs/pstore/USB gadget/systemd requirements are built in
     set_config(
         cfg,
