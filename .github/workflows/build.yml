@@ -1,0 +1,74 @@
+name: Build Wild OS Mobile for POCO X3 Pro (vayu)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space on runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld llvm make bc bison flex libssl-dev libelf-dev pahole \
+            erofs-utils android-sdk-libsparse-utils e2fsprogs util-linux \
+            cpio gzip xz-utils zstd unzip git curl openssl python3 file \
+            qemu-user-static binfmt-support
+
+      - name: Build Wild OS Mobile images for vayu
+        run: |
+          chmod +x scripts/build.sh scripts/patch-kernel.py scripts/initramfs-init.sh
+          sudo bash scripts/build.sh
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: wildos-mobile-vayu-images
+          path: out/*
+          retention-days: 14
+
+      - name: Prepare release assets under GitHub 2 GiB limit
+        run: |
+          mkdir -p release_out
+          cp out/SHA256SUMS out/vayu-wildos-tianma-boot.img out/vayu-wildos-huaxing-boot.img release_out/
+          if [ "$(stat -c %s out/vayu-wildos-rootfs.img)" -ge 2000000000 ]; then
+            zstd -T0 -3 -f out/vayu-wildos-rootfs.img -o release_out/vayu-wildos-rootfs.img.zst
+            (cd release_out && sha256sum vayu-wildos-rootfs.img.zst > SHA256SUMS.zst && grep -v 'vayu-wildos-rootfs.img' SHA256SUMS > SHA256SUMS.new && cat SHA256SUMS.new SHA256SUMS.zst > SHA256SUMS && rm -f SHA256SUMS.new SHA256SUMS.zst)
+          else
+            cp out/vayu-wildos-rootfs.img release_out/
+          fi
+          ls -lh release_out/
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.0-alpha-${{ github.run_number }}
+          name: "Wild OS Mobile (vayu) v0.1.0-alpha-${{ github.run_number }}"
+          body: |
+            Experimental port of **Wild OS Mobile** (`v2026.12.19.1147`, Debian Trixie + `wild-shell` + `wild-compositor`) paired with patched **`linux-postmarketos-qcom-sm8150` (`v7.0.0-sm8150`)** for **Xiaomi POCO X3 Pro (`vayu`)**.
+
+            Includes:
+            - Samsung UFS 3.1 `ufshcd.c` error-recovery deadlock fix + `limit-hs-gear = <3>` + `clkscale_enable=0`/`auto_hibern8=0`
+            - USB-C OTG `try-power-role` fix
+            - Built-in `panel-tianma-nt36672` and `panel-huaxing-nt36672`, verbose `console=tty0` boot log, and `initramfs` USB RNDIS debug shell (`172.16.42.1:23`)
+            - Separate `tianma` (`36_02_0a`) and `huaxing` (`42_02_0b`) boot images
+
+            Back up `boot`, `dtbo`, `persist`, and `efs` before flashing! See `README.md`.
+          files: release_out/*
+          prerelease: true
