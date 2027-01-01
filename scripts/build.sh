@@ -328,7 +328,7 @@ pack_boot() {
 }
 pack_boot "vayu-wildos-tianma-boot.img"          "tianma"  "msm.slice_per_pkt=2"
 pack_boot "vayu-wildos-tianma-slice1-boot.img"   "tianma"  "msm.slice_per_pkt=1"
-pack_boot "vayu-wildos-tianma-simplefb-boot.img" "tianma"  "initcall_blacklist=msm_drm_register"
+pack_boot "vayu-wildos-tianma-simplefb-boot.img" "tianma"  "initcall_blacklist=msm_drm_register clk_ignore_unused pd_ignore_unused"
 pack_boot "vayu-wildos-huaxing-boot.img"         "huaxing" "msm.slice_per_pkt=2"
 
 # Pack single ext4 rootfs image labeled WILDOS_ROOT (sparse for fastboot flash userdata)
