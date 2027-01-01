@@ -26,8 +26,8 @@ start_usb_debug() {
     log "Starting USB RNDIS debug gadget at 172.16.42.1/24 (telnet port 23)..."
     G=/sys/kernel/config/usb_gadget/g1
     mkdir -p "$G"
-    echo 0x18d1 > "$G/idVendor"
-    echo 0xd001 > "$G/idProduct"
+    echo 0x1d6b > "$G/idVendor"
+    echo 0x0104 > "$G/idProduct"
     echo 0x0100 > "$G/bcdDevice"
     echo 0x0200 > "$G/bcdUSB"
     mkdir -p "$G/strings/0x409"
@@ -57,6 +57,21 @@ start_usb_debug() {
     sleep 1
     ip addr add 172.16.42.1/24 dev usb0 2>/dev/null || ifconfig usb0 172.16.42.1 netmask 255.255.255.0 up 2>/dev/null || true
     ip link set usb0 up 2>/dev/null || true
+    # Assign 172.16.42.2 automatically on Windows/Linux (no gateway/DNS so PC internet stays intact)
+    if /bin/busybox --list 2>/dev/null | grep -qx udhcpd; then
+        mkdir -p /var/lib/misc
+        : > /var/lib/misc/udhcpd.leases
+        cat > /tmp/udhcpd.conf <<'EOF'
+start 172.16.42.2
+end 172.16.42.10
+interface usb0
+lease_file /var/lib/misc/udhcpd.leases
+option subnet 255.255.255.0
+option lease 3600
+EOF
+        udhcpd /tmp/udhcpd.conf 2>/dev/null || true
+    fi
+    dmesg > /tmp/dmesg-usb.txt 2>/dev/null || true
     mkdir -p /dev/pts
     mount -t devpts devpts /dev/pts 2>/dev/null || true
     telnetd -b 172.16.42.1:23 -l /bin/sh 2>/dev/null || telnetd -l /bin/sh 2>/dev/null || true
@@ -65,6 +80,7 @@ start_usb_debug() {
 }
 
 log "Booting Wild OS Mobile initramfs on POCO X3 Pro (vayu)..."
+dmesg > /tmp/dmesg-init.txt 2>/dev/null || true
 cat /proc/version | while read -r line; do log "$line"; done
 
 # Samsung UFS 3.1 stability workarounds before heavy I/O
