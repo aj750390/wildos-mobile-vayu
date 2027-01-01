@@ -186,7 +186,6 @@ EOF
 
 mkdir -p "$ROOTFS/etc/modules-load.d"
 cat > "$ROOTFS/etc/modules-load.d/vayu-wildos.conf" <<'EOF'
-nt36xxx
 ath10k_snoc
 btqca
 EOF
@@ -310,9 +309,10 @@ chmod 755 "$IRD/init"
 (cd "$IRD" && find . -print0 | cpio --null -ov --format=newc | gzip -9 > "$WORK/initramfs.cpio.gz")
 
 # Pack boot images (exact pmaports deviceinfo offsets, header v0, pagesize 4096)
-CMDLINE="earlycon console=ttyMSM0,115200 console=tty0 fbcon=font:TER16x32 consoleblank=0 loglevel=7 systemd.show_status=1 panic=0 rootwait rw"
-for panel in tianma huaxing; do
-  log "Packing vayu-wildos-${panel}-boot.img"
+BASE_CMDLINE="earlycon console=ttyMSM0,115200 console=tty0 fbcon=font:TER16x32 consoleblank=0 loglevel=7 systemd.show_status=1 panic=0 rootwait rw"
+pack_boot() {
+  local name="$1" panel="$2" extra_cmd="$3"
+  log "Packing ${name}"
   python3 "$WORK/mkbootimg/mkbootimg.py" \
     --header_version 0 \
     --base 0x00000000 \
@@ -323,9 +323,13 @@ for panel in tianma huaxing; do
     --pagesize 4096 \
     --kernel "$WORK/Image.gz-dtb-${panel}" \
     --ramdisk "$WORK/initramfs.cpio.gz" \
-    --cmdline "$CMDLINE" \
-    --output "$OUT/vayu-wildos-${panel}-boot.img"
-done
+    --cmdline "${BASE_CMDLINE} ${extra_cmd}" \
+    --output "$OUT/${name}"
+}
+pack_boot "vayu-wildos-tianma-boot.img"          "tianma"  "msm.slice_per_pkt=2"
+pack_boot "vayu-wildos-tianma-slice1-boot.img"   "tianma"  "msm.slice_per_pkt=1"
+pack_boot "vayu-wildos-tianma-simplefb-boot.img" "tianma"  "initcall_blacklist=msm_drm_register"
+pack_boot "vayu-wildos-huaxing-boot.img"         "huaxing" "msm.slice_per_pkt=2"
 
 # Pack single ext4 rootfs image labeled WILDOS_ROOT (sparse for fastboot flash userdata)
 log "Creating ext4 rootfs image (WILDOS_ROOT)"
