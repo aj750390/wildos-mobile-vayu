@@ -81,12 +81,89 @@ def main() -> None:
         "vayu UFS limit-hs-gear = <3>",
     )
 
-    # 3. Ensure simplefb/DRM panels/overlayfs/pstore/USB gadget/systemd requirements are built in
+    # 2b. Add ramoops reserved-memory node (from vayu-debian-server) for pstore crash logs
+    replace_exact(
+        dtsi,
+        '\t\trmtfs_mem: memory@fe101000 {\n\t\t\tcompatible = "qcom,rmtfs-mem";',
+        '\t\tramoops@b0000000 {\n'
+        '\t\t\tcompatible = "ramoops";\n'
+        '\t\t\treg = <0x0 0xb0000000 0x0 0x400000>;\n'
+        '\t\t\tconsole-size = <0x200000>;\n'
+        '\t\t\tpmsg-size = <0x100000>;\n'
+        '\t\t\trecord-size = <0x80000>;\n'
+        '\t\t\tecc-size = <0>;\n'
+        '\t\t};\n\n'
+        '\t\trmtfs_mem: memory@fe101000 {\n\t\t\tcompatible = "qcom,rmtfs-mem";',
+        "vayu ramoops@b0000000 reserved-memory",
+    )
+
+    # 2c. Disable external CABC on pm8150l_wled so /sys/class/backlight works directly
+    replace_exact(
+        dtsi,
+        "&pm8150l_wled {\n\tqcom,cabc;\n\tqcom,cabc-sel = <1>;\n\tqcom,current-limit-microamp = <22500>;",
+        "&pm8150l_wled {\n\tqcom,current-limit-microamp = <22500>;",
+        "vayu pm8150l_wled disable external CABC",
+    )
+
+    # 2d. Add runtime-selectable msm.slice_per_pkt + one-shot raw REG_DSI_FIFO_STATUS log
+    dsi_host = src / "drivers/gpu/drm/msm/dsi/dsi_host.c"
+    replace_exact(
+        dsi_host,
+        "#include <linux/interrupt.h>\n#include <linux/mfd/syscon.h>",
+        "#include <linux/interrupt.h>\n#include <linux/mfd/syscon.h>\n#include <linux/moduleparam.h>",
+        "dsi_host include moduleparam.h",
+    )
+    replace_exact(
+        dsi_host,
+        "static int dsi_populate_dsc_params(struct msm_dsi_host *msm_host, struct drm_dsc_config *dsc);",
+        "static int vayu_slice_per_pkt = 1;\n"
+        "module_param_named(slice_per_pkt, vayu_slice_per_pkt, int, 0444);\n"
+        "MODULE_PARM_DESC(slice_per_pkt, \"DSC slices per DSI video packet (1=upstream default, 2=vayu vendor)\");\n\n"
+        "static int dsi_populate_dsc_params(struct msm_dsi_host *msm_host, struct drm_dsc_config *dsc);",
+        "dsi_host add msm.slice_per_pkt param",
+    )
+    replace_exact(
+        dsi_host,
+        "\ttotal_bytes_per_intf = dsc->slice_chunk_size * slice_per_intf;\n"
+        "\tbytes_per_pkt = dsc->slice_chunk_size; /* * slice_per_pkt; */\n\n"
+        "\teol_byte_num = total_bytes_per_intf % 3;\n\n"
+        "\t/*\n"
+        "\t * Typically, pkt_per_line = slice_per_intf * slice_per_pkt.\n"
+        "\t *\n"
+        "\t * Since the current driver only supports slice_per_pkt = 1,\n"
+        "\t * pkt_per_line will be equal to slice per intf for now.\n"
+        "\t */\n"
+        "\tpkt_per_line = slice_per_intf;",
+        "\ttotal_bytes_per_intf = dsc->slice_chunk_size * slice_per_intf;\n"
+        "\tif (!is_cmd_mode && vayu_slice_per_pkt > 1 &&\n"
+        "\t    slice_per_intf >= vayu_slice_per_pkt &&\n"
+        "\t    (slice_per_intf % vayu_slice_per_pkt) == 0) {\n"
+        "\t\tbytes_per_pkt = dsc->slice_chunk_size * vayu_slice_per_pkt;\n"
+        "\t\tpkt_per_line = slice_per_intf / vayu_slice_per_pkt;\n"
+        "\t} else {\n"
+        "\t\tbytes_per_pkt = dsc->slice_chunk_size;\n"
+        "\t\tpkt_per_line = slice_per_intf;\n"
+        "\t}\n\n"
+        "\teol_byte_num = total_bytes_per_intf % 3;\n"
+        "\tpr_info_once(\"dsi_update_dsc_timing: is_cmd=%d slice_per_intf=%u chunk=%u slice_per_pkt=%d bytes_per_pkt=%u pkt_per_line=%u eol=%u\\n\",\n"
+        "\t\t     is_cmd_mode, slice_per_intf, dsc->slice_chunk_size,\n"
+        "\t\t     vayu_slice_per_pkt, bytes_per_pkt, pkt_per_line, eol_byte_num);",
+        "dsi_host support msm.slice_per_pkt for DSC video mode",
+    )
+    replace_exact(
+        dsi_host,
+        "\t/* fifo underflow, overflow */\n\tif (status) {\n\t\tdsi_write(msm_host, REG_DSI_FIFO_STATUS, status);",
+        "\t/* fifo underflow, overflow */\n\tif (status) {\n\t\tpr_err_once(\"dsi_fifo_status: raw=0x%x\\n\", status);\n\t\tdsi_write(msm_host, REG_DSI_FIFO_STATUS, status);",
+        "dsi_host log raw REG_DSI_FIFO_STATUS once",
+    )
+
+    # 3. Ensure simplefb/DRM panels/touch/overlayfs/pstore/USB gadget/systemd requirements are built in
     set_config(
         cfg,
         {
             "CONFIG_DRM_PANEL_TIANMA_NT36672": "y",
             "CONFIG_DRM_PANEL_HUAXING_NT36672": "y",
+            "CONFIG_TOUCHSCREEN_NT36672_SPI": "y",
             "CONFIG_DRM_MSM": "y",
             "CONFIG_DRM_MSM_DPU": "y",
             "CONFIG_FB_SIMPLE": "y",
