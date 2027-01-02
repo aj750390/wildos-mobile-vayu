@@ -21,6 +21,10 @@ WILDOS_ZIP="wildos-oneplus-fajita-2026.12.19.1147.zip"
 WILDOS_URL="https://github.com/wildorigins/wildos-mobile/releases/download/${WILDOS_TAG}/${WILDOS_ZIP}"
 
 log() { echo "===> $*"; }
+fetch_retry() {
+  local out="$1" url="$2"
+  curl -sSL -f --retry 6 --retry-delay 20 --retry-max-time 300 --retry-all-errors -o "$out" "$url"
+}
 
 log "Checking required tools"
 for tool in \
@@ -41,12 +45,17 @@ git clone --depth 1 https://android.googlesource.com/platform/system/tools/mkboo
 log "Fetching and patching linux-postmarketos-qcom-sm8150 (${LINUX_TAG})"
 mkdir -p "$WORK/src"
 if [ ! -d "$WORK/src/linux-${LINUX_TAG}" ]; then
-  curl -sSL -f -o "$WORK/src/linux.tar.gz" "$LINUX_URL"
-  tar -xf "$WORK/src/linux.tar.gz" -C "$WORK/src"
-  rm -f "$WORK/src/linux.tar.gz"
+  if ! fetch_retry "$WORK/src/linux.tar.gz" "$LINUX_URL"; then
+    rm -f "$WORK/src/linux.tar.gz"
+    log "Archive download failed (rate limit?); falling back to git fetch for ${LINUX_TAG}"
+    git clone --depth 1 --branch "${LINUX_TAG}" "https://gitlab.postmarketos.org/soc/qualcomm-sm8150/linux.git" "$WORK/src/linux-${LINUX_TAG}"
+  else
+    tar -xf "$WORK/src/linux.tar.gz" -C "$WORK/src"
+    rm -f "$WORK/src/linux.tar.gz"
+  fi
 fi
 KSRC="$WORK/src/linux-${LINUX_TAG}"
-curl -sSL -f -o "$KSRC/.config" "$PMAPORTS_CFG_URL"
+fetch_retry "$KSRC/.config" "$PMAPORTS_CFG_URL"
 python3 "$REPO_ROOT/scripts/patch-kernel.py" "$KSRC" "$KSRC/.config"
 
 log "Building kernel, DTBs (tianma + huaxing), and modules with LLVM=1"
@@ -69,7 +78,7 @@ log "Built kernel release: $KVER"
 
 log "Fetching Wild OS Mobile ${WILDOS_TAG} (${WILDOS_ZIP})"
 mkdir -p "$WORK/wildos/extracted"
-curl -sSL -f -o "$WORK/wildos/${WILDOS_ZIP}" "$WILDOS_URL"
+fetch_retry "$WORK/wildos/${WILDOS_ZIP}" "$WILDOS_URL"
 unzip -q -o "$WORK/wildos/${WILDOS_ZIP}" -d "$WORK/wildos/extracted"
 ls -lhR "$WORK/wildos/extracted"
 
@@ -143,9 +152,22 @@ cp -a "$KSTAGE/lib/modules/." "$ROOTFS/usr/lib/modules/"
 
 log "Fetching and installing Xiaomi POCO X3 Pro (vayu) firmware"
 mkdir -p "$WORK/fw"
-curl -sSL -f -o "$WORK/fw/fw-vayu.tar.gz" "$FW_URL"
-tar -xf "$WORK/fw/fw-vayu.tar.gz" -C "$WORK/fw"
-FW_SRC="$WORK/fw/firmware-xiaomi-vayu-${FW_COMMIT}/lib/firmware"
+FW_DIR="$WORK/fw/firmware-xiaomi-vayu-${FW_COMMIT}"
+if [ ! -d "$FW_DIR" ]; then
+  if ! fetch_retry "$WORK/fw/fw-vayu.tar.gz" "$FW_URL"; then
+    rm -f "$WORK/fw/fw-vayu.tar.gz"
+    log "Firmware archive download failed (HTTP 429?); falling back to git fetch for ${FW_COMMIT}"
+    mkdir -p "$FW_DIR"
+    git -C "$FW_DIR" init -q
+    git -C "$FW_DIR" remote add origin "https://gitlab.com/alinasrullayev/firmware-xiaomi-vayu.git"
+    git -C "$FW_DIR" fetch --depth 1 origin "${FW_COMMIT}"
+    git -C "$FW_DIR" checkout -q FETCH_HEAD
+  else
+    tar -xf "$WORK/fw/fw-vayu.tar.gz" -C "$WORK/fw"
+    rm -f "$WORK/fw/fw-vayu.tar.gz"
+  fi
+fi
+FW_SRC="$FW_DIR/lib/firmware"
 FW_DST="$ROOTFS/usr/lib/firmware"
 mkdir -p "$FW_DST/ath10k/WCN3990/hw1.0" "$FW_DST/qcom/sm8150/Xiaomi/vayu" "$FW_DST/novatek" "$FW_DST/qcom" "$FW_DST/qca"
 cp -a "$FW_SRC/ath10k/WCN3990/hw1.0/board-2.bin" "$FW_DST/ath10k/WCN3990/hw1.0/"
