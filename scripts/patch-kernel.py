@@ -66,6 +66,36 @@ def main() -> None:
         "ufshcd_err_handling_unprepare pseudo_sdev quiesce",
     )
 
+    # 1b. Fix upstream sm8150.dtsi bug (commit b98f613b): DISP_CC_MDSS_CORE_BCR (0)
+    # was wired to &gcc (resetting GCC_EMAC_BCR=0x6000) instead of &dispcc (0x2000),
+    # leaving bootloader cont_splash running and causing arm-smmu 0x9c000000 faults.
+    replace_exact(
+        src / "arch/arm64/boot/dts/qcom/sm8150.dtsi",
+        "\t\t\tiommus = <&apps_smmu 0x800 0x420>;\n\n\t\t\tresets = <&gcc DISP_CC_MDSS_CORE_BCR>;",
+        "\t\t\tiommus = <&apps_smmu 0x800 0x420>;\n\n\t\t\tresets = <&dispcc DISP_CC_MDSS_CORE_BCR>;",
+        "sm8150.dtsi fix mdss reset phandle &gcc -> &dispcc",
+    )
+    replace_exact(
+        src / "drivers/gpu/drm/msm/msm_mdss.c",
+        "\treset_control_assert(reset);\n"
+        "\t/*\n"
+        "\t * Tests indicate that reset has to be held for some period of time,\n"
+        "\t * make it one frame in a typical system\n"
+        "\t */\n"
+        "\tmsleep(20);\n"
+        "\treset_control_deassert(reset);",
+        "\tdev_info(dev, \"msm_mdss_reset: asserting MDSS_CORE_BCR\\n\");\n"
+        "\treset_control_assert(reset);\n"
+        "\t/*\n"
+        "\t * Tests indicate that reset has to be held for some period of time,\n"
+        "\t * make it one frame in a typical system\n"
+        "\t */\n"
+        "\tmsleep(20);\n"
+        "\treset_control_deassert(reset);\n"
+        "\tdev_info(dev, \"msm_mdss_reset: deasserted MDSS_CORE_BCR\\n\");",
+        "msm_mdss_reset log MDSS_CORE_BCR reset",
+    )
+
     # 2. vayu-common.dtsi: USB OTG fix (pmaports 0003) + UFS HS-Gear 3 cap (Samsung UFS 3.1 stability)
     dtsi = src / "arch/arm64/boot/dts/qcom/sm8150-xiaomi-vayu-common.dtsi"
     replace_exact(
@@ -119,8 +149,14 @@ def main() -> None:
         "static int vayu_slice_per_pkt = 1;\n"
         "module_param_named(slice_per_pkt, vayu_slice_per_pkt, int, 0444);\n"
         "MODULE_PARM_DESC(slice_per_pkt, \"DSC slices per DSI video packet (1=upstream default, 2=vayu vendor)\");\n\n"
+        "static int vayu_dsi_no_te_trig = 0;\n"
+        "module_param_named(dsi_no_te_trig, vayu_dsi_no_te_trig, int, 0444);\n"
+        "MODULE_PARM_DESC(dsi_no_te_trig, \"Omit TE and BLOCK_DMA_WITHIN_FRAME in DSI_TRIG_CTRL (0=upstream default, 1=disable)\");\n\n"
+        "static int vayu_dsi_cont_clk = 0;\n"
+        "module_param_named(dsi_cont_clk, vayu_dsi_cont_clk, int, 0444);\n"
+        "MODULE_PARM_DESC(dsi_cont_clk, \"Force continuous DSI clock lane (0=panel default, 1=force on)\");\n\n"
         "static int dsi_populate_dsc_params(struct msm_dsi_host *msm_host, struct drm_dsc_config *dsc);",
-        "dsi_host add msm.slice_per_pkt param",
+        "dsi_host add msm.slice_per_pkt/dsi_no_te_trig/dsi_cont_clk params",
     )
     replace_exact(
         dsi_host,
@@ -155,6 +191,67 @@ def main() -> None:
         "\t/* fifo underflow, overflow */\n\tif (status) {\n\t\tdsi_write(msm_host, REG_DSI_FIFO_STATUS, status);",
         "\t/* fifo underflow, overflow */\n\tif (status) {\n\t\tpr_err_once(\"dsi_fifo_status: raw=0x%x\\n\", status);\n\t\tdsi_write(msm_host, REG_DSI_FIFO_STATUS, status);",
         "dsi_host log raw REG_DSI_FIFO_STATUS once",
+    )
+    replace_exact(
+        dsi_host,
+        "\tdata = 0;\n"
+        "\t/* Always assume dedicated TE pin */\n"
+        "\tdata |= DSI_TRIG_CTRL_TE;\n"
+        "\tdata |= DSI_TRIG_CTRL_MDP_TRIGGER(TRIGGER_NONE);\n"
+        "\tdata |= DSI_TRIG_CTRL_DMA_TRIGGER(TRIGGER_SW);\n"
+        "\tdata |= DSI_TRIG_CTRL_STREAM(msm_host->channel);\n"
+        "\tif ((cfg_hnd->major == MSM_DSI_VER_MAJOR_6G) &&\n"
+        "\t\t(cfg_hnd->minor >= MSM_DSI_6G_VER_MINOR_V1_2))\n"
+        "\t\tdata |= DSI_TRIG_CTRL_BLOCK_DMA_WITHIN_FRAME;\n"
+        "\tdsi_write(msm_host, REG_DSI_TRIG_CTRL, data);",
+        "\tdata = 0;\n"
+        "\t/* Always assume dedicated TE pin unless msm.dsi_no_te_trig=1 */\n"
+        "\tif (!vayu_dsi_no_te_trig)\n"
+        "\t\tdata |= DSI_TRIG_CTRL_TE;\n"
+        "\tdata |= DSI_TRIG_CTRL_MDP_TRIGGER(TRIGGER_NONE);\n"
+        "\tdata |= DSI_TRIG_CTRL_DMA_TRIGGER(TRIGGER_SW);\n"
+        "\tdata |= DSI_TRIG_CTRL_STREAM(msm_host->channel);\n"
+        "\tif (!vayu_dsi_no_te_trig &&\n"
+        "\t    (cfg_hnd->major == MSM_DSI_VER_MAJOR_6G) &&\n"
+        "\t    (cfg_hnd->minor >= MSM_DSI_6G_VER_MINOR_V1_2))\n"
+        "\t\tdata |= DSI_TRIG_CTRL_BLOCK_DMA_WITHIN_FRAME;\n"
+        "\tdsi_write(msm_host, REG_DSI_TRIG_CTRL, data);",
+        "dsi_host wire msm.dsi_no_te_trig param",
+    )
+    replace_exact(
+        dsi_host,
+        "\tif (!(flags & MIPI_DSI_CLOCK_NON_CONTINUOUS)) {\n"
+        "\t\tlane_ctrl = dsi_read(msm_host, REG_DSI_LANE_CTRL);",
+        "\tif (vayu_dsi_cont_clk || !(flags & MIPI_DSI_CLOCK_NON_CONTINUOUS)) {\n"
+        "\t\tlane_ctrl = dsi_read(msm_host, REG_DSI_LANE_CTRL);",
+        "dsi_host wire msm.dsi_cont_clk param",
+    )
+    replace_exact(
+        dsi_host,
+        "\t\tif (ret == 0)\n"
+        "\t\t\tret = -ETIMEDOUT;\n"
+        "\t\telse\n"
+        "\t\t\tret = len;",
+        "\t\tif (ret == 0) {\n"
+        "\t\t\tpr_err_once(\"dsi_cmd_dma_tx timeout: ctrl=0x%x status0=0x%x fifo=0x%x lane_st=0x%x lane_ctrl=0x%x trig=0x%x clk_st=0x%x intr=0x%x dma_ctrl=0x%x dma_base=0x%x dma_len=0x%x phy_err=0x%x to_st=0x%x\\n\",\n"
+        "\t\t\t\t    dsi_read(msm_host, REG_DSI_CTRL),\n"
+        "\t\t\t\t    dsi_read(msm_host, REG_DSI_STATUS0),\n"
+        "\t\t\t\t    dsi_read(msm_host, REG_DSI_FIFO_STATUS),\n"
+        "\t\t\t\t    dsi_read(msm_host, REG_DSI_LANE_STATUS),\n"
+        "\t\t\t\t    dsi_read(msm_host, REG_DSI_LANE_CTRL),\n"
+        "\t\t\t\t    dsi_read(msm_host, REG_DSI_TRIG_CTRL),\n"
+        "\t\t\t\t    dsi_read(msm_host, REG_DSI_CLK_STATUS),\n"
+        "\t\t\t\t    dsi_read(msm_host, REG_DSI_INTR_CTRL),\n"
+        "\t\t\t\t    dsi_read(msm_host, REG_DSI_CMD_DMA_CTRL),\n"
+        "\t\t\t\t    dsi_read(msm_host, REG_DSI_DMA_BASE),\n"
+        "\t\t\t\t    dsi_read(msm_host, REG_DSI_DMA_LEN),\n"
+        "\t\t\t\t    dsi_read(msm_host, REG_DSI_DLN0_PHY_ERR),\n"
+        "\t\t\t\t    dsi_read(msm_host, REG_DSI_TIMEOUT_STATUS));\n"
+        "\t\t\tret = -ETIMEDOUT;\n"
+        "\t\t} else {\n"
+        "\t\t\tret = len;\n"
+        "\t\t}",
+        "dsi_host dump DSI regs once on CMD_DMA timeout",
     )
 
     # 2e. Defer msm_dsi_host_enable() (DSI_CTRL_VID_MODE_EN) from pre_enable to enable
