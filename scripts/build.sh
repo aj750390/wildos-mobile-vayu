@@ -328,6 +328,8 @@ pack_boot() {
 }
 pack_boot "vayu-wildos-tianma-boot.img"          "tianma"  "msm.slice_per_pkt=2"
 pack_boot "vayu-wildos-tianma-slice1-boot.img"   "tianma"  "msm.slice_per_pkt=1"
+pack_boot "vayu-wildos-tianma-notetrig-boot.img" "tianma"  "msm.slice_per_pkt=2 msm.dsi_no_te_trig=1"
+pack_boot "vayu-wildos-tianma-contclk-boot.img"  "tianma"  "msm.slice_per_pkt=2 msm.dsi_cont_clk=1"
 pack_boot "vayu-wildos-tianma-simplefb-boot.img" "tianma"  "initcall_blacklist=msm_drm_register clk_ignore_unused pd_ignore_unused"
 pack_boot "vayu-wildos-huaxing-boot.img"         "huaxing" "msm.slice_per_pkt=2"
 
