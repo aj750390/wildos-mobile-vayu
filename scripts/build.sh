@@ -140,8 +140,8 @@ mkdir -p "$ROOTFS"/{dev,proc,sys,run,tmp,etc,var,home,root,mnt,media,boot,opt}
 chmod 1777 "$ROOTFS/tmp"
 
 if [ -d "$ROOTFS/usr/share/factory" ]; then
-  for sub in etc var home; do
-    [ -d "$ROOTFS/usr/share/factory/$sub" ] && cp -rn "$ROOTFS/usr/share/factory/$sub/." "$ROOTFS/$sub/" || true
+  for sub in etc var home root; do
+    [ -d "$ROOTFS/usr/share/factory/$sub" ] && cp -a --update=none "$ROOTFS/usr/share/factory/$sub/." "$ROOTFS/$sub/" || true
   done
 fi
 
@@ -252,11 +252,12 @@ for dir in "$ROOTFS/usr/lib/systemd/system" "$ROOTFS/lib/systemd/system" "$ROOTF
   done < <(find "$dir" -maxdepth 1 \( -type f -o -type l \) -print0)
 done
 
-# Unmask tty1 fallback console
-rm -f "$ROOTFS/etc/systemd/system/getty@tty1.service" 2>/dev/null || true
+# Keep getty@tty1 masked so it never races greetd/wild-shell on vt1 (upstream setup-session.sh);
+# provide getty@tty2 as a clean Ctrl+Alt+F2 fallback console instead.
+ln -sf /dev/null "$ROOTFS/etc/systemd/system/getty@tty1.service"
 if [ -f "$ROOTFS/usr/lib/systemd/system/getty@.service" ]; then
   mkdir -p "$ROOTFS/etc/systemd/system/getty.target.wants"
-  ln -sf /usr/lib/systemd/system/getty@.service "$ROOTFS/etc/systemd/system/getty.target.wants/getty@tty1.service"
+  ln -sf /usr/lib/systemd/system/getty@.service "$ROOTFS/etc/systemd/system/getty.target.wants/getty@tty2.service"
 fi
 
 # Install busybox-static (for initramfs) + openssh-server inside arm64 rootfs via qemu
@@ -300,7 +301,7 @@ elif [ -f "$WORK/resolv.conf.orig" ]; then
 fi
 umount "$ROOTFS/sys" "$ROOTFS/proc" "$ROOTFS/dev/pts" "$ROOTFS/dev" || true
 
-# Enable SSH (dev login: root / 00000000, wild / 0000)
+# Enable SSH (dev login: root / 00000000, wild / 000000)
 for unit in ssh.service sshd.service; do
   if [ -f "$ROOTFS/usr/lib/systemd/system/$unit" ] || [ -f "$ROOTFS/lib/systemd/system/$unit" ]; then
     ln -sf "/usr/lib/systemd/system/$unit" "$ROOTFS/etc/systemd/system/multi-user.target.wants/$unit"
@@ -312,12 +313,31 @@ cat > "$ROOTFS/etc/ssh/sshd_config.d/99-vayu-debug.conf" <<'EOF'
 PermitRootLogin yes
 PasswordAuthentication yes
 EOF
+# Set dev passwords natively via chpasswd and verify shadow/unix_chkpwd/home ownership
 if [ -f "$ROOTFS/etc/shadow" ]; then
-  ROOT_HASH="$(openssl passwd -6 00000000)"
-  WILD_HASH="$(openssl passwd -6 0000)"
-  sed -i "s|^root:[^:]*:|root:${ROOT_HASH}:|" "$ROOTFS/etc/shadow" || true
-  sed -i "s|^wild:[^:]*:|wild:${WILD_HASH}:|" "$ROOTFS/etc/shadow" || true
+  for qb in /usr/bin/qemu-aarch64-static /usr/bin/qemu-aarch64; do
+    [ -x "$qb" ] && cp "$qb" "$ROOTFS/usr/bin/qemu-aarch64-static" && break
+  done
+  if [ -f "$ROOTFS/usr/sbin/chpasswd" ]; then
+    chroot "$ROOTFS" /bin/sh -c 'printf "root:00000000\nwild:000000\n" | chpasswd'
+  else
+    ROOT_HASH="$(openssl passwd -6 00000000)"
+    WILD_HASH="$(openssl passwd -6 000000)"
+    sed -i "s|^root:[^:]*:|root:${ROOT_HASH}:|" "$ROOTFS/etc/shadow"
+    sed -i "s|^wild:[^:]*:|wild:${WILD_HASH}:|" "$ROOTFS/etc/shadow"
+  fi
+  chroot "$ROOTFS" /bin/sh -c '
+    [ -f /etc/shadow ] && chown root:shadow /etc/shadow && chmod 0640 /etc/shadow
+    [ -f /usr/sbin/unix_chkpwd ] && chown root:shadow /usr/sbin/unix_chkpwd && chmod 2755 /usr/sbin/unix_chkpwd
+    [ -d /home/wild ] && id wild >/dev/null 2>&1 && chown -R wild:wild /home/wild
+    true
+  '
+  rm -f "$ROOTFS/usr/bin/qemu-aarch64-static"
 fi
+echo "===> Verifying shadow entries & permissions:"
+grep -E '^(root|wild):' "$ROOTFS/etc/shadow" || true
+ls -l "$ROOTFS/etc/shadow" "$ROOTFS/usr/sbin/unix_chkpwd" 2>/dev/null || true
+ls -ld "$ROOTFS/home/wild" 2>/dev/null || true
 
 # Build minimal static-busybox initramfs with live console + USB RNDIS telnet fallback
 log "Building initramfs"
